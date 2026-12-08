@@ -31,7 +31,17 @@
 <div id="forecastBanner" role="alert" hidden><div><b id="forecastBannerTitle">提前预警</b><span id="forecastBannerText"></span></div><button id="forecastBannerClose" aria-label="关闭提前预警">×</button></div>
 <section id="masterDesk" role="dialog" aria-labelledby="masterTitle" hidden>
 <div class="masterBar"><h2 id="masterTitle">试验站站长</h2><button id="masterClose" aria-label="收起站长浮窗" title="收起">−</button></div>
-<div class="masterBody"><small>运行值班 · 模型仿真</small><br>
+<div class="masterBody"><div class="robotRow">
+<div class="robotStage" id="robotStage" data-mood="idle" aria-label="站长虚拟形象">
+<div class="robotTilt" id="robotTilt">
+<img id="robotImg" src="avatar/avatar-bust.png" alt="视觉追踪小机器人站长">
+<canvas id="robotEyes" width="640" height="568" aria-hidden="true"></canvas>
+</div>
+<span class="robotMood" id="robotMood">待命</span>
+</div>
+<div class="robotTalk"><b id="robotName">站长 · 小试</b><span id="robotSay">正在读取试验站状态…</span></div>
+</div>
+<small>运行值班 · 模型仿真</small><br>
 <strong id="masterLevel" role="status">等候首次运行</strong><p id="masterEvidence">尚无可供判断的轨迹。</p>
 <p id="masterPrompt">值班提问：要先用固定配方建立一份对照吗？</p>
 <button id="masterJump" hidden>定位最近预警</button>

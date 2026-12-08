@@ -14,6 +14,65 @@
   bar.onlostpointercapture=()=>{drag=null;};
   window.addEventListener("resize",()=>{if(innerWidth<=760)for(const k of ["left","top","bottom"])desk.style[k]="";else if(!desk.hidden&&desk.style.left){const r=desk.getBoundingClientRect();place(r.left,r.top);}});
 
+  /* ---------- virtual avatar: the tracking robot from the earlier project ---------- */
+  const robot=(()=>{
+    const stage=$("robotStage"),tilt=$("robotTilt"),canvas=$("robotEyes"),moodEl=$("robotMood"),sayEl=$("robotSay");
+    if(!stage||!tilt||!canvas||!moodEl||!sayEl)return null;
+    const g=canvas.getContext("2d");
+    const EYES=[[0.26962,0.46202],[0.67221,0.45890]],RADIUS=0.05355;
+    const state={mood:"idle",gx:0,gy:0,tx:0,ty:0};
+    const LABEL={idle:"待命",thinking:"思考中",speaking:"回答中",warn:"留意趋势",alert:"提前预警"};
+    let prev=performance.now();
+    function size(){
+      const dpr=Math.min(devicePixelRatio||1,2),w=stage.clientWidth||112,h=stage.clientHeight||99;
+      const cw=Math.round(w*dpr),ch=Math.round(h*dpr);
+      if(canvas.width!==cw||canvas.height!==ch){canvas.width=cw;canvas.height=ch;}
+    }
+    function mood(name,text){
+      if(!name)return;
+      state.mood=name;stage.dataset.mood=name;moodEl.textContent=LABEL[name]||name;
+      if(text)sayEl.textContent=text;
+    }
+    function colors(){
+      if(state.mood==="alert")return["#FFB0A0","rgba(255,170,150,.9)"];
+      if(state.mood==="warn")return["#E3C47E","rgba(255,225,160,.9)"];
+      if(state.mood==="thinking")return["#8CEBFF","rgba(150,240,255,.9)"];
+      return["#8CEBFF","rgba(170,245,255,.9)"];
+    }
+    function frame(now){
+      const dt=Math.max(1,Math.min(60,now-prev));prev=now;
+      const k=1-Math.exp(-dt/110);
+      state.gx+=(state.tx-state.gx)*k;state.gy+=(state.ty-state.gy)*k;
+      let gx=state.gx,gy=state.gy;
+      const t=now/1000;
+      if(state.mood==="thinking"){gx=Math.sin(t*2.2)*0.55;gy=-0.3+Math.sin(t*1.5)*0.2;}
+      else if(state.mood==="alert"){gy=-0.12;}
+      else if(state.mood==="speaking"){gy=Math.sin(t*3.4)*0.18;}
+      size();
+      if(g&&canvas.width){
+        const W=canvas.width,H=canvas.height,pupR=RADIUS*W,[ring,glow]=colors();
+        g.clearRect(0,0,W,H);
+        for(const [ex,ey] of EYES){
+          const px=ex*W+gx*W*0.028,py=ey*H+gy*H*0.030;
+          g.save();g.shadowColor=glow;g.shadowBlur=W*0.03;
+          g.fillStyle=ring;g.beginPath();g.arc(px,py,pupR*1.24,0,7);g.fill();
+          g.shadowBlur=0;g.fillStyle="#08202E";g.beginPath();g.arc(px,py,pupR,0,7);g.fill();
+          g.fillStyle="rgba(200,250,255,.9)";g.beginPath();g.arc(px-pupR*.34,py-pupR*.38,pupR*.24,0,7);g.fill();
+          g.restore();
+        }
+      }
+      tilt.style.transform=`translate(${state.gx*2}px,${state.gy*2}px) rotate(${state.gx*2.2}deg)`;
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+    window.addEventListener("pointermove",e=>{
+      const r=stage.getBoundingClientRect();
+      state.tx=Math.max(-1,Math.min(1,(e.clientX-(r.left+r.width/2))/(r.width/2)));
+      state.ty=Math.max(-1,Math.min(1,(e.clientY-(r.top+r.height/2))/(r.height/2)));
+    },{passive:true});
+    return {mood,stage};
+  })();
+
   let run=null, watch=null, answering=false, cloud=false, localModel=false, settings={};
   let history=[];
   const label={risk:"低 pH 预警",watch:"酸化趋势提醒",quiet:"未触发场景预警",unknown:"趋势证据不足"};
@@ -35,6 +94,7 @@
     }
     if($("smModel")&&!$("smModel").dataset.touched&&settings.model)$("smModel").value=settings.model;
     if($("smBase")&&!$("smBase").dataset.touched&&settings.base_url)$("smBase").value=settings.base_url;
+    if(robot)robot.mood("idle",cloud?"DeepSeek 已连接 · "+(settings.model||"deepseek-flash")+"，可以随时提问。":"规则问答就绪，可离线使用。");
   }
   async function loadSettings(){
     try{
@@ -125,6 +185,9 @@
     $("masterTrial").disabled=!run.trace.branch_id;
     $("masterForecast").disabled=!run.trace.branch_id;
     if(index!==undefined)trialAt(index);else set("trialResult","当前游标之前没有酸化预警。");
+    if(robot&&!answering&&robot.stage.dataset.mood!=="thinking"&&robot.stage.dataset.mood!=="speaking"){
+      robot.mood(p.level==="risk"?"alert":p.level==="watch"?"warn":"idle");
+    }
   }
   window.addEventListener("station-frame",refresh);
   let reports=new Map(),recoveryRun=null,manual=null;
@@ -200,12 +263,17 @@
     lines.push("【口径】从选中时刻的罐内状态出发，固定温度与配方，按 "+pert+" 向后推演；建议为模拟建议，需现场核实。");
     set("forecastResult",lines.join("\n"));
     $("forecastResult").dataset.level=f.warning?"warn":"";
+    if(robot){
+      if(f.warning)robot.mood(f.warning.kind==="risk"?"alert":"warn",rem?"发现未来预警：建议提前减量。":"预测到风险，但 50% 减量仍不足，建议立即核实。");
+      else robot.mood("idle","未来窗口未预测到酸化预警。");
+    }
   }
   $("masterForecast").onclick=async()=>{
     if(!current||!current.trace.branch_id){set("forecastResult","缺少实时模型状态，请先运行本方案。");return;}
     const horizon=Number($("forecastHorizon").value)||7;
     const factor=Number($("forecastPerturb").value)||1;
     const button=$("masterForecast");button.disabled=true;
+    if(robot)robot.mood("thinking","正在向后推演未来风险…");
     set("forecastResult","正在从第 "+fmt(point().day,2)+" 天的罐内状态向后推演 "+horizon+" 天…");
     try{
       const res=await fetch("/api/stationmaster/forecast",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -285,6 +353,7 @@
     let answer=fallback, source="站长 · 规则判读";
     if(cloud){
       answering=true;const button=$("masterForm").querySelector("button");button.disabled=true;
+      if(robot)robot.mood("thinking","正在结合现场资料思考…");
       const pending=message("站长 · "+(settings.model||"DeepSeek"),"正在结合当前配方、游标读数和预警记录思考…","pending");
       try{
         const r=await fetch("/api/stationmaster",{method:"POST",headers:{"Content-Type":"application/json"},
@@ -294,10 +363,15 @@
         answer=String(data.answer||"").trim()||fallback;
         source="站长 · "+(data.model||settings.model||"DeepSeek");
         pending.remove();
+        if(robot){
+          robot.mood("speaking","回答已生成，可以继续追问。");
+          setTimeout(()=>{if(robot&&robot.stage.dataset.mood==="speaking")robot.mood("idle");},6500);
+        }
       }catch(e){
         pending.remove();
         answer=fallback+"\n\n（DeepSeek 暂不可用："+e.message+" 可在「连接 DeepSeek」里检查密钥、模型或网络；以上为规则判读。）";
         source="站长 · 规则判读";
+        if(robot)robot.mood("warn","云端暂不可用，先按规则判读。");
       }finally{answering=false;button.disabled=false;}
     }
     message(source+" · "+stamp,answer);

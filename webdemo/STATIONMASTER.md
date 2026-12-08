@@ -14,6 +14,8 @@
 - 观察风险案例：单独开一轮，选择 22 °C、玉米青贮 80 m³/d、猪粪和牛粪均为 0，种子仍为 42。可定位到低 pH 提醒，再拖回约第 1 天检查趋势信号。这是用于展示的压力场景；首次趋势提醒早于首次随机扰动，不要将它归因为随机扰动。
 - 运行 `node tools/check_stationmaster.cjs` 可用本机真实接口核对标准/扰动轨迹、同种子复算和上述压力场景。
 
+**站长虚拟形象**：站长浮窗顶部是来自之前视觉追踪项目的机器人“小试”半身像。眼睛会跟随鼠标移动，整体轻微倾斜；待命/思考中/回答中/留意趋势/提前预警会切换颜色与徽标，并在气泡里提示当前状态。形象是装饰性 2.5D 渲染（真实模型渲染图 + Canvas 动态眼睛），不加载完整 GLB 或摄像头，不影响页面性能与权限。
+
 **问答模式**：不依赖网络的规则问答默认可用；回答引用当前草稿、锁定配方和游标记录，覆盖进料、扰动、pH、产气、对照和下一轮建议。连接语言模型后，站长会把「当前草稿、预检结果、已运行方案的游标读数、规则判读、事件、补救推演、基线对照」和最近几轮对话一起交给模型，并要求先结论、再引用具体数值、再给可执行的模拟建议；资料不足时明确说缺什么，不编造数字、不声称已操作设备、不改判规则预警。语言模型不决定风险等级。
 
 **一次性连接 DeepSeek**：启动实时后端后，打开站长浮窗的「未连接 DeepSeek · 一次性连接」→ 粘贴 API Key →「保存并测试」。密钥只写入本机配置目录（源码运行时为仓库根目录的 `.stationmaster.local.json`；桌面安装版为 `%LOCALAPPDATA%\BioenergyStation\.stationmaster.local.json`），不会进入网页、日志或仓库；之后每次启动自动读取，无需再填。也可以启动前运行 `powershell -ExecutionPolicy Bypass -File tools/set-deepseek-key.ps1` 预置一次。默认 `https://api.deepseek.com` + `deepseek-flash`，可在面板中修改模型或 Base URL（HTTPS 的 OpenAI 兼容服务）；环境变量 `STATIONMASTER_API_KEY` / `DEEPSEEK_API_KEY` 优先级更高。遇到 401/402/403/429/超时或网络错误，面板显示具体原因并自动退回规则问答；402 表示 DeepSeek 账户余额不足，需要到平台充值或更换 Key。相关接口：`GET/POST/DELETE /api/stationmaster/settings`、`POST /api/stationmaster`（question / context / history）。
