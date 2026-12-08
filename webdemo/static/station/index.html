@@ -36,7 +36,15 @@
 <button id="masterJump" hidden>定位最近预警</button>
 <details><summary>判读口径与扰动记录</summary><p>本场景以 pH &lt; 6.5 为低 pH 提醒；约一日前的记录至当前，若 pH 下降至少 0.15 且四酸合计上升至少 0.05 kg COD/m³，则提醒关注趋势。参考间隔超过 1.5 天不作趋势判断。四酸合计不等于 VFA/TAC。阈值为演示设定，不作现场诊断。</p><p id="masterEvents">暂无事件。</p></details></div>
 <div class="masterBody"><button id="masterTrial" disabled>核对当前时刻的补救方案</button><div id="trialResult" role="status"></div></div>
-<div class="masterBody"><small id="masterMode">本机规则问答</small><div id="masterQuick"><button>有什么风险？</button><button>这次扰动是什么？</button><button>下一轮怎么调？</button></div>
+<div class="masterBody"><small id="masterMode">本机规则问答</small>
+<details id="masterSetup" class="masterSetup"><summary><span id="smConn" data-state="off">未连接 DeepSeek</span> · 一次性连接</summary>
+<p class="note">密钥只保存在本机后端 <code>.stationmaster.local.json</code>（已加入 .gitignore），不会写进网页或仓库；保存一次后每次启动自动使用。仅在提问时把问题、仿真摘要和最近对话发送给 DeepSeek。</p>
+<label>API Key<input id="smKey" type="password" autocomplete="off" spellcheck="false" maxlength="160" placeholder="sk-…（只填一次）"></label>
+<div class="smGrid"><label>模型<input id="smModel" maxlength="60" value="deepseek-flash"></label><label>Base URL<input id="smBase" maxlength="240" value="https://api.deepseek.com"></label></div>
+<div class="smActions"><button type="button" id="smSave">保存并测试</button><button type="button" id="smClear">清除本机密钥</button></div>
+<p id="smMsg" class="note" role="status"></p>
+</details>
+<div id="masterQuick"><button>有什么风险？</button><button>这次扰动是什么？</button><button>下一轮怎么调？</button></div>
 <div id="masterChat" role="log" aria-label="站长问答"></div>
 <form id="masterForm"><input id="masterQuestion" maxlength="600" required aria-label="向站长提问" placeholder="问配方、趋势或下一轮实验"><button>提问</button></form></div></section>
 </main><div id="moduleViews"><section class="modulePane" id="panel-trace" role="tabpanel" aria-labelledby="tab-trace" hidden></section><section class="modulePane" id="panel-engine" role="tabpanel" aria-labelledby="tab-engine" hidden></section><section class="modulePane" id="panel-system" role="tabpanel" aria-labelledby="tab-system" hidden></section><section class="modulePane" id="panel-calibration" role="tabpanel" aria-labelledby="tab-calibration" hidden></section><section class="modulePane" id="panel-estimation" role="tabpanel" aria-labelledby="tab-estimation" hidden></section><section class="modulePane" id="panel-dashboard" role="tabpanel" aria-labelledby="tab-dashboard" hidden></section></div>

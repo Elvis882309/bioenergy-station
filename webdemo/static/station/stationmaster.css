@@ -14,4 +14,17 @@
 #masterForm input,#seedRow input{min-width:0;max-width:100%}#masterForm input{flex:1}
 #masterChat{max-height:230px;overflow-y:auto;margin:8px 0}#masterChat p{white-space:pre-wrap}
 #masterNotice{white-space:normal;text-align:left}
-@media(max-width:760px){#masterDesk{left:8px!important;top:auto!important;bottom:max(6px,env(safe-area-inset-bottom));width:calc(100% - 16px);max-height:59dvh}.masterBar{cursor:auto;touch-action:auto}#masterQuick button,#masterForm button,#masterNotice{min-height:40px}}
+.masterSetup{margin:6px 0;border:1px solid var(--bio-divider);border-radius:6px;padding:6px 10px}
+.masterSetup summary{cursor:pointer;font-size:13px;color:var(--bio-muted)}
+.masterSetup[open] summary{margin-bottom:4px}
+#smConn[data-state=ok]{color:var(--bio-success,#b9dda5)}
+#smConn[data-state=off]{color:var(--bio-warning,#f0c28b)}
+.masterSetup label{display:block;margin:6px 0;font-size:12px;color:var(--bio-muted)}
+.masterSetup input{display:block;width:100%;margin-top:3px;box-sizing:border-box}
+.masterSetup code{font-size:12px}
+.smGrid{display:grid;grid-template-columns:1fr 1.35fr;gap:8px}
+.smActions{display:flex;gap:6px;margin:6px 0;flex-wrap:wrap}
+#smMsg{font-size:12px;min-height:1.2em}
+#masterChat p.pending{color:var(--bio-muted);animation:smPulse 1.2s ease-in-out infinite}
+@keyframes smPulse{0%,100%{opacity:.55}50%{opacity:1}}
+@media(max-width:760px){.smGrid{grid-template-columns:1fr}#masterDesk{left:8px!important;top:auto!important;bottom:max(6px,env(safe-area-inset-bottom));width:calc(100% - 16px);max-height:59dvh}.masterBar{cursor:auto;touch-action:auto}#masterQuick button,#masterForm button,#masterNotice,#smSave,#smClear{min-height:40px}}

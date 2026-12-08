@@ -13,19 +13,83 @@
   bar.onpointermove=e=>{if(drag)place(e.clientX-drag[0],e.clientY-drag[1]);};
   bar.onlostpointercapture=()=>{drag=null;};
   window.addEventListener("resize",()=>{if(innerWidth<=760)for(const k of ["left","top","bottom"])desk.style[k]="";else if(!desk.hidden&&desk.style.left){const r=desk.getBoundingClientRect();place(r.left,r.top);}});
-  let model=false, run=null, watch=null, answering=false, previous=[];
+
+  let run=null, watch=null, answering=false, cloud=false, localModel=false, settings={};
+  let history=[];
   const label={risk:"低 pH 预警",watch:"酸化趋势提醒",quiet:"未触发场景预警",unknown:"趋势证据不足"};
   const signed=(n,d)=>Number.isFinite(n)?(n>0?"+":"")+fmt(n,d):"未知";
   const rand=()=>seed.value=crypto.getRandomValues(new Uint32Array(1))[0]>>>1;
   rand(); $("reroll").onclick=()=>{rand();edit();};
   toggle.onchange=()=>{$("seedRow").hidden=!toggle.checked;};
+
+  /* ---------- language-model connection (one-time, stored on the backend) ---------- */
+  const modeText=()=>cloud?"云端问答 · "+(settings.model||"DeepSeek")+" · 提问时发送问题、仿真摘要与最近对话"
+    :localModel?"本机模型问答 · 提问时只发送到本机模型"
+    :"规则问答 · 未连接语言模型，可在下方一次性连接 DeepSeek";
+  function applySettings(info){
+    settings=info||{};cloud=Boolean(info&&info.configured);localModel=Boolean(info&&info.local_model);
+    $("masterMode").textContent=modeText();
+    if($("smConn")){
+      $("smConn").textContent=cloud?"已连接 · "+(settings.model||"DeepSeek")+(settings.key_hint?"（密钥 "+settings.key_hint+"）":""):"未连接 DeepSeek";
+      $("smConn").dataset.state=cloud?"ok":"off";
+    }
+    if($("smModel")&&!$("smModel").dataset.touched&&settings.model)$("smModel").value=settings.model;
+    if($("smBase")&&!$("smBase").dataset.touched&&settings.base_url)$("smBase").value=settings.base_url;
+  }
+  async function loadSettings(){
+    try{
+      const r=await fetch("/api/stationmaster/settings",{cache:"no-store"});
+      if(!r.ok)throw Error();
+      applySettings(await r.json());
+    }catch{
+      cloud=false;localModel=false;
+      if($("masterSetup"))$("masterSetup").hidden=true;
+      $("masterMode").textContent="规则问答 · 当前为静态演示，未连接本机服务";
+    }
+  }
+  loadSettings();
+  if($("smSave")){
+    $("smSave").onclick=async()=>{
+      const key=$("smKey").value.trim();
+      const model=($("smModel").value||"deepseek-flash").trim();
+      const base=($("smBase").value||"https://api.deepseek.com").trim();
+      const msg=$("smMsg");
+      if(!key){msg.textContent="请粘贴 DeepSeek API Key（只需一次）。";return;}
+      $("smSave").disabled=true;msg.textContent="正在验证密钥并保存到本机…";
+      try{
+        const r=await fetch("/api/stationmaster/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({api_key:key,model,base_url:base})});
+        const data=await r.json().catch(()=>({}));
+        if(!r.ok)throw Error(typeof data.detail==="string"?data.detail:"保存失败");
+        applySettings(data);$("smKey").value="";
+        msg.textContent="已连接并保存到本机；以后打开自动使用，无需再填。";
+      }catch(e){msg.textContent="未保存："+e.message;}
+      finally{$("smSave").disabled=false;}
+    };
+    $("smModel").oninput=()=>{$("smModel").dataset.touched="1";};
+    $("smBase").oninput=()=>{$("smBase").dataset.touched="1";};
+  }
+  if($("smClear")){
+    $("smClear").onclick=async()=>{
+      if(!confirm("清除本机保存的 DeepSeek 密钥？环境变量中的密钥不受影响。"))return;
+      const msg=$("smMsg");
+      try{
+        const r=await fetch("/api/stationmaster/settings",{method:"DELETE"});
+        const data=await r.json().catch(()=>({}));
+        if(!r.ok)throw Error(typeof data.detail==="string"?data.detail:"清除失败");
+        applySettings(data);$("smKey").value="";
+        msg.textContent=data.configured?"已清除本机文件；当前仍由环境变量提供密钥。":"已清除。站长回到规则问答。";
+      }catch(e){msg.textContent="清除失败："+e.message;}
+    };
+  }
+
   stationMeta.then(m=>{
     const live=Boolean(m.stationmaster?.feed_pulses);
     toggle.dataset.ready=live?"yes":"no";toggle.disabled=!live||busy;
     $("realismHint").textContent=live?"每次偏差为总进料率的 ±2–5%，持续 1 天。同一种子可复算。":"当前服务没有实时扰动求解；已存记录仍可判读。";
-    model=m.stationmaster?.cloud_model?"云端模型":m.stationmaster?.local_model?"本机模型":null;
-    $("masterMode").textContent=model==="云端模型"?"云端问答 · 提问时发送问题、仿真摘要与最近对话":model?"本机模型问答":"规则问答 · 未连接语言模型";
+    localModel=localModel||Boolean(m.stationmaster?.local_model);
+    $("masterMode").textContent=modeText();
   }).catch(()=>{$("realismHint").textContent="未连接实时求解服务。";});
+
   const point=()=>watch?.history[frame];
   const events=()=>current.trace.events.filter(e=>e.t<=point().day);
   const eventText=e=>e.kind==="feed_pulse"?"第 "+fmt(e.t,1)+"–"+fmt(e.end,1)+" 天进料 "+signed(e.percent,0)+"%（"+fmt(e.total_m3_d,2)+" m³/d）":
@@ -86,32 +150,60 @@
   };
   $("masterJump").onclick=()=>{stop();const i=watch.episodes[point().count-1];if(i!==undefined)setFrame(i);};
   function feedText(feed){return feed.map(f=>feedName(f.substrate_id)+" "+fmt(f.q,1)).join("、")+" m³/d";}
+  const moduleName=()=>({station:"试验站沙盘",trace:"三通道分步",engine:"环形求解引擎",system:"工艺网络",calibration:"参数标定",estimation:"状态估计",dashboard:"原仪表盘"})[document.body.dataset.module]||"试验站沙盘";
+
+  /* ---------- grounded station context sent with every question ---------- */
   function context(){
-    const draft="当前草稿（尚不代表结果）："+feedText(config().feed)+"，温度 "+$("temp").value+" °C。";
-    const check=checkedDraft?"\n进料前："+preflight.textContent:"\n此草稿尚无有效预检。";
-    if(!current)return draft+check+" 尚无正式运行记录。";
+    const lines=[];
+    lines.push("【运行环境】本机实时后端（模型仿真，非公开预计算记录）；当前页面："+moduleName()+"。");
+    const draft=[config().feed.map(f=>feedName(f.substrate_id)+" "+fmt(f.q,1)).join("、")+" m³/d",
+      "温度 "+$("temp").value+" °C","窗口 "+$("days").value+" 天","液相 "+$("liq").value+" m³",
+      "气相 "+$("head").value+" m³","kLa "+$("kla").value+" d⁻¹",
+      $("eventCase").checked?"第 10 天降温 5 °C":"无温度事件",
+      $("realism").checked&&$("realismSeed").value?"拟真扰动种子 "+$("realismSeed").value:"标准模式（无扰动）"].join("；");
+    lines.push("【当前草稿 · 只是输入，不代表结果】"+draft+"。");
+    lines.push(checkedDraft?"【进料预检】已用 ADM1 复算当前草稿：\n"+preflight.textContent:"【进料预检】当前草稿尚未预检（需在进料罐点「站长检查进料量」）。");
+    if(!current){lines.push("【已运行方案】尚无已完成的运行记录。");return lines.join("\n").slice(0,6000);}
+    lines.push("【已运行方案 "+current.id+"】配方："+feedText(current.config.feed)+"；设定温度 "+current.config.temperature_c+" °C；窗口 "+current.config.duration+" 天；求解耗时 "+fmt(current.trace.elapsed_s,3)+" s，"+current.trace.n_raw_steps+" 个接受步，保留 "+current.trace.n_steps+" 帧。");
     const p=point();
-    return [draft,"已运行配方："+feedText(current.config.feed)+"，设定温度 "+current.config.temperature_c+" °C。",
-      evidence(p),label[p.level],advice(p),$("masterEvents").textContent,$("trialResult").textContent,check,"产气 "+fmt(current.trace.gas[frame],2)+" m³/d，甲烷气量占比 "+$("methane").textContent+"。"].join("\n");
+    lines.push("【当前游标】第 "+fmt(p.day,2)+" 天（游标时刻读数）：pH "+fmt(p.ph,3)+"；四酸合计 "+fmt(p.acids,3)+" kg COD/m³；"+(p.dp===null?"暂无可比的一日前记录。":"较 "+fmt(p.span,2)+" 天前 pH "+signed(p.dp,3)+"、四酸 "+signed(p.da,3)+"。"));
+    lines.push("【规则判读】"+label[p.level]+"。依据："+evidence(p)+" 建议："+advice(p));
+    const evs=events().slice(-6).map(eventText).join("；");
+    lines.push("【事件】"+(evs||"截至游标暂无已发生事件")+"。");
+    lines.push("【游标读数】产气 "+fmt(current.trace.gas[frame],2)+" m³/d；甲烷气量占比 "+$("methane").textContent+"；读数区："+$("record").textContent+"；状态："+$("status").textContent+"。");
+    if(baseline)lines.push("【基线对照】基线方案 "+baseline.id+" 全窗平均产气 "+fmt(baseline.stats.avg,2)+" m³/d；本轮 "+fmt(current.stats.avg,2)+" m³/d；差值 "+signed(current.stats.avg-baseline.stats.avg,2)+" m³/d。");
+    else lines.push("【基线对照】本轮为首次运行，已存为基线。");
+    const trial=$("trialResult").textContent.trim();
+    if(trial)lines.push("【补救推演】"+trial.slice(0,1200));
+    lines.push("【资料口径】四酸合计=戊酸+丁酸+丙酸+乙酸（kg COD/m³），不等于 VFA/TAC；低 pH 阈值 6.5；趋势参考约一日前。");
+    return lines.join("\n").slice(0,6000);
   }
+
+  /* ---------- rule fallback (works with no network) ---------- */
   function local(q){
+    const has=current&&watch;
+    if(/怎么用|开始|第一次|新手|怎么玩|介绍|能做什么|你是谁/.test(q))
+      return "我是试验站站长：帮你看进料预检、游标读数、酸化预警和补救推演。常用问法：「有什么风险？」「这次扰动是什么？」「下一轮怎么调？」"+(has?"":' 现在还没有运行记录，先锁定配方运行，或在进料罐点「站长检查进料量」。');
     if(/进料前|预检|料量合适|能否进料/.test(q))return checkedDraft?preflight.textContent:"请在进料罐点击「站长检查进料量」，先复算当前草稿。";
-    if(current && /补救|措施|对策|怎么调|建议|减料/.test(q))return evidence(point())+" "+$("trialResult").textContent;
+    if(/记录|来源|预计算|公开版|实时/.test(q))return "本页是本机实时后端，数据来自 ADM1 模型现场求解，不是公开版的预计算记录；两者共用同一套模型。";
+    if(/模型|算法|ADM1|怎么算|求解/.test(q))return "模型是 PyADM1ODE 的 ADM1da（41 个状态量），默认用 scipy BDF 积分；页面数值都是模型仿真，不是实测。";
+    if(has && /补救|措施|对策|怎么调|建议|减料|恢复/.test(q))return evidence(point())+" "+$("trialResult").textContent;
     if(/草稿|配方|温度|进料率/.test(q) && !/怎么调|建议|风险/.test(q))
-      return context().split("\n").slice(0,2).join("\n");
+      return context().split("\n").slice(1,3).join("\n");
     if(/拟真|扰动|种子/.test(q))return "拟真模式在少数控制周期按相同比例改变三种原料进料率，随后恢复。种子相同且其他条件相同可复算。"+(current?$("masterEvents").textContent:"尚无运行记录。");
     if(/碱度|TAC/i.test(q))return "单罐轨迹提供四酸的 COD 浓度合计，这不是 VFA/TAC。这里没有可供判读的碱度比值。";
     if(/水解|产甲烷|阶段/.test(q))return "水解把大分子转成可利用的小分子；产酸和产乙酸提供中间产物；产甲烷过程利用乙酸或氢等底物。各过程相互耦合，可在罐内观察切换相关状态。";
-    if(!current)return "还没有已完成的仿真。先锁定配方并运行，我才能引用这次实验的 pH、四酸和产气记录。";
+    if(!has)return "还没有已完成的仿真。先锁定配方运行，我才能引用这次实验的 pH、四酸和产气记录。";
     const p=point();
     if(/风险|酸|pH|稳定|趋势|依据|原因|为什么|建议|对策|怎么调|下一轮/i.test(q))return label[p.level]+"。"+evidence(p)+" "+advice(p);
     if(/产气|甲烷|气量/.test(q))return "第 "+fmt(p.day,2)+" 天，模型产气速率 "+fmt(current.trace.gas[frame],2)+" m³/d，甲烷占比 "+$("methane").textContent+"。这是游标时刻读数，累计量请看方案对比。";
-    if(/对比|基线/.test(q))return "基线是方案 "+baseline.id+"，当前是方案 "+current.id+"。可在方案对比中检查进料、窗口、累计产气和最低 pH。";
-    return "本机规则问答暂不能判读这个问题。可以问本轮进料、扰动、pH 趋势、产气或下一轮对照条件。";
+    if(/对比|基线/.test(q))return baseline?"基线是方案 "+baseline.id+"，当前是方案 "+current.id+"。可在方案对比中检查进料、窗口、累计产气和最低 pH。":"当前是第一份运行方案，已作为基线。";
+    return "本机规则问答暂不能判读这个问题。可以问本轮进料、扰动、pH 趋势、产气、预检、补救或下一轮对照条件。";
   }
-  function message(who,s){
-    const row=document.createElement("p");row.textContent=who+"："+s;
-    const log=$("masterChat");log.append(row);log.scrollTop=log.scrollHeight;
+
+  function message(who,s,cls){
+    const row=document.createElement("p");row.textContent=who+"："+s;if(cls)row.className=cls;
+    const log=$("masterChat");log.append(row);log.scrollTop=log.scrollHeight;return row;
   }
   async function ask(q){
     q=q.trim();if(!q||answering)return;
@@ -119,16 +211,25 @@
     const reference=context(), fallback=local(q);
     message("你 · "+stamp,q);$("masterQuestion").value="";
     let answer=fallback, source="站长 · 规则判读";
-    if(model){
-      answering=true;$("masterForm").querySelector("button").disabled=true;
+    if(cloud){
+      answering=true;const button=$("masterForm").querySelector("button");button.disabled=true;
+      const pending=message("站长 · "+(settings.model||"DeepSeek"),"正在结合当前配方、游标读数和预警记录思考…","pending");
       try{
-        const r=await fetch("/api/stationmaster",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({question:q,context:(reference+"\n最近对话："+previous.join("\n")).slice(0,6000)})});
-        if(!r.ok)throw Error();const data=await r.json();answer=data.answer;source="站长 · "+model;
-      }catch{source="站长 · "+model+"不可用，规则判读";}
-      finally{answering=false;$("masterForm").querySelector("button").disabled=false;}
+        const r=await fetch("/api/stationmaster",{method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({question:q,context:reference,history:history.slice(-4)})});
+        const data=await r.json().catch(()=>({}));
+        if(!r.ok)throw Error(typeof data.detail==="string"?data.detail:"站长服务暂不可用");
+        answer=String(data.answer||"").trim()||fallback;
+        source="站长 · "+(data.model||settings.model||"DeepSeek");
+        pending.remove();
+      }catch(e){
+        pending.remove();
+        answer=fallback+"\n\n（DeepSeek 暂不可用："+e.message+" 可在「连接 DeepSeek」里检查密钥、模型或网络；以上为规则判读。）";
+        source="站长 · 规则判读";
+      }finally{answering=false;button.disabled=false;}
     }
     message(source+" · "+stamp,answer);
-    previous=[...previous,stamp+" 问："+q+" 答："+answer].slice(-3);
+    history.push({q:q,a:answer});history=history.slice(-4);
   }
   $("masterForm").onsubmit=e=>{e.preventDefault();ask($("masterQuestion").value);};
   $("masterQuick").onclick=e=>{if(e.target.tagName==="BUTTON")ask(e.target.textContent);};

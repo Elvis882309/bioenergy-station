@@ -12,6 +12,8 @@
 - 观察风险案例：单独开一轮，选择 22 °C、玉米青贮 80 m³/d、猪粪和牛粪均为 0，种子仍为 42。可定位到低 pH 提醒，再拖回约第 1 天检查趋势信号。这是用于展示的压力场景；首次趋势提醒早于首次随机扰动，不要将它归因为随机扰动。
 - 运行 `node tools/check_stationmaster.cjs` 可用本机真实接口核对标准/扰动轨迹、同种子复算和上述压力场景。
 
-**问答模式**：不依赖网络的规则问答默认可用；回答引用当前草稿、锁定配方和游标记录，覆盖进料、扰动、pH、产气、对照和下一轮建议。自由提问可选用本机 Ollama：先确保已安装的指令模型可以通过本机 `127.0.0.1:11434` 使用，在启动实时后端的同一终端设置 `$env:STATIONMASTER_OLLAMA_MODEL` 为 `ollama list` 中的模型名，再重启后端。问题、少量会话和游标摘要仅送到本机模型。服务不可用时界面明确切回规则回答。语言模型不决定风险等级，也不操作设备。
+**问答模式**：不依赖网络的规则问答默认可用；回答引用当前草稿、锁定配方和游标记录，覆盖进料、扰动、pH、产气、对照和下一轮建议。连接语言模型后，站长会把「当前草稿、预检结果、已运行方案的游标读数、规则判读、事件、补救推演、基线对照」和最近几轮对话一起交给模型，并要求先结论、再引用具体数值、再给可执行的模拟建议；资料不足时明确说缺什么，不编造数字、不声称已操作设备、不改判规则预警。语言模型不决定风险等级。
 
-可选用 DeepSeek 等 HTTPS 兼容服务解释仿真结果。在后端进程环境中设置 `STATIONMASTER_BASE_URL`、`STATIONMASTER_MODEL` 和 `STATIONMASTER_API_KEY`。基础地址保留服务商要求的版本路径，省略 `/chat/completions`。Windows 可使用 [DeepSeek 启动脚本](../tools/start-deepseek.ps1)，通过本机终端隐藏输入密钥。仅在主动提问时向服务发送问题、仿真摘要和最近对话。云端服务不可用时使用规则问答。
+**一次性连接 DeepSeek**：启动实时后端后，打开站长浮窗的「未连接 DeepSeek · 一次性连接」→ 粘贴 API Key →「保存并测试」。密钥只写入本机仓库根目录的 `.stationmaster.local.json`（已加入 `.gitignore`），不会进入网页、日志或仓库；之后每次启动后端自动读取，无需再填。也可以启动前运行 `powershell -ExecutionPolicy Bypass -File tools/set-deepseek-key.ps1` 预置一次。默认 `https://api.deepseek.com` + `deepseek-flash`，可在面板中修改模型或 Base URL（HTTPS 的 OpenAI 兼容服务）；环境变量 `STATIONMASTER_API_KEY` / `DEEPSEEK_API_KEY` 优先级更高。遇到 401/402/403/429/超时或网络错误，面板显示具体原因并自动退回规则问答；402 表示 DeepSeek 账户余额不足，需要到平台充值或更换 Key。相关接口：`GET/POST/DELETE /api/stationmaster/settings`、`POST /api/stationmaster`（question / context / history）。
+
+**本机 Ollama（可选）**：也可完全在本机运行指令模型。确保模型可通过本机 `127.0.0.1:11434` 使用，在启动实时后端的同一终端设置 `$env:STATIONMASTER_OLLAMA_MODEL` 为 `ollama list` 中的模型名，再重启后端。问题、少量会话和游标摘要仅送到本机模型；本机模型与云端 DeepSeek 同时存在时优先使用已配置的云端，否则使用本机模型。云端与本机模型都不可用时界面明确切回规则回答。

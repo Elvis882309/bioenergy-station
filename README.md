@@ -33,6 +33,10 @@ python webdemo/app.py --port 8848
 
 启动后[打开本机沙盘](http://127.0.0.1:8848/static/station/index.html)。单罐使用 SciPy，Julia 通道还需要 juliacall 及其 Julia 项目依赖，详见 `_setup_julia.py`。演示步骤与预警口径见[站长使用说明](webdemo/STATIONMASTER.md)。
 
+### 站长问答的 DeepSeek 一次性设置
+
+站长浮窗默认可用规则问答；连接 DeepSeek 后，回答会结合当前草稿、预检结果、游标读数、规则预警、事件与补救推演，并在资料不足时明确说明。首次使用：站长浮窗 →「未连接 DeepSeek · 一次性连接」→ 粘贴 API Key →「保存并测试」。密钥只保存在本机仓库根目录的 `.stationmaster.local.json`（已加入 `.gitignore`），不会进入网页、日志或仓库；之后启动实时后端自动生效，无需再次输入。也可以启动前运行 `powershell -ExecutionPolicy Bypass -File tools/set-deepseek-key.ps1` 预置一次；环境变量 `STATIONMASTER_API_KEY` / `DEEPSEEK_API_KEY` 优先级更高。若返回 401/402，请在 DeepSeek 平台检查密钥或余额，站长会自动退回规则问答。
+
 ## 复核公开演示的结果
 
 `docs/records/index.json` 保存每条请求的 URL、输入快照、压缩文件名和响应原文 SHA-256。用 gzip 解压对应文件即可查看数值。时间游标上的累计量由相邻记录点梯形积分计算。初赛公开版的记录导出与静态构建脚本见 `v2.0.0-agri`。

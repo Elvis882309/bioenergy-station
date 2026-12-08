@@ -59,6 +59,212 @@ app = FastAPI(title="PyADM1ODE 可视化平台", version="1.0")
 _LOG = logging.getLogger("pyadm1.webdemo")
 
 
+# ---------------------------------------------------------------------------
+# Stationmaster language-model settings (one-time, local only)
+#
+# Priority: environment variables > .stationmaster.local.json (repository root,
+# git-ignored) > defaults. The UI "连接 DeepSeek" panel or
+# tools/set-deepseek-key.ps1 writes that file, so the key survives restarts and
+# never travels to the browser or into the repository.
+# ---------------------------------------------------------------------------
+SM_CONFIG_PATH = REPO_ROOT / ".stationmaster.local.json"
+SM_DEFAULT_BASE = "https://api.deepseek.com"
+SM_DEFAULT_MODEL = "deepseek-flash"
+
+SM_SYSTEM_PROMPT = """你是"生物能源试验站站长"，面向厌氧消化试验站的运行值班人员，帮助判读当前单罐方案并给出下一步实验建议。
+
+【事实边界】
+- 现场资料中的一切数值都来自 ADM1da 模型仿真（41 个状态量），不是现场实测；不得说成实测、在线传感器读数或已执行的操作。
+- 只能引用现场资料和最近对话中出现过的数字、时刻、事件与结论；资料里没有的数字、记录、设备状态、成本或现场经验一律不编，宁可说"资料里没有"。
+- 规则预警等级由页面规则计算并给出，你不能改判、降低或升级；你只解释依据和下一步。
+- 补救推演只解释资料中给出的分支（100/80/60/40% 进料、72 小时）；不自拟剂量、不自造方案编号，不承诺恢复。
+- 不声称已操作设备、已投料或已改变设定；不给出替代现场规程、化验或安全判断的结论。
+
+【资料口径】
+- pH 与"四酸合计"（戊酸+丁酸+丙酸+乙酸的 COD 浓度之和，kg COD/m³，不等于 VFA/TAC）是判读重点。
+- 低 pH 提醒：当前 pH < 6.5。趋势提醒：与约一日前记录相比 pH 下降 ≥0.15 且四酸合计上升 ≥0.05；参考间隔超过 1.5 天不作趋势判断。
+- 补救 72 小时达标：末 24 小时保留记录 pH 均 ≥6.5、期末 pH 不低于该日起点、四酸合计不净增；推荐档位取达标档中处理量最高者。
+- 进料预检：运行前用 ADM1 复算当前草稿；未预检时先提醒"点「站长检查进料量」"。
+- 拟真模式：按 ±2–5% 改变总进料率、持续 1 天；同种子可复算；扰动不保证触发告警。
+- 方案是单罐方案；不要把储气工段、其他标签页或公开预计算记录里的案例混进来。
+
+【回答格式】
+1. 先给 1–2 句结论（例如当前等级、是否建议维持或减量）。
+2. 再列依据：引用资料中的具体数值与时刻，明确是"游标时刻读数"还是"全窗统计"。
+3. 再给 1–3 条可执行建议，标注"模拟建议"；需要现场核实的写清楚（如实测 pH、挥发酸/碱度、设备能力）。
+4. 资料不足、没有运行记录或问题超出范围时，直接说明缺什么，并给一个具体可做的下一步（先预检 / 先运行 / 先定位预警）。
+5. 中文回答，通常不超过 350 字；不用 Markdown 表格或代码块；不客套；不说"作为 AI"；不重复问题。
+
+【范围】只回答本试验站单罐方案、进料预检、游标读数、酸化预警、补救推演、拟真扰动、方案对比和模型口径。无关问题用一句话说明职责范围，并给出一个可问的示例。"""
+
+
+def _sm_file_config() -> dict:
+    try:
+        data = json.loads(SM_CONFIG_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _sm_settings() -> dict:
+    saved = _sm_file_config()
+    return {
+        "base_url": (os.getenv("STATIONMASTER_BASE_URL") or saved.get("base_url") or SM_DEFAULT_BASE).strip(),
+        "model": (os.getenv("STATIONMASTER_MODEL") or saved.get("model") or SM_DEFAULT_MODEL).strip(),
+        "api_key": (os.getenv("STATIONMASTER_API_KEY") or os.getenv("DEEPSEEK_API_KEY")
+                    or saved.get("api_key") or "").strip(),
+    }
+
+
+def _sm_mask_key(key: str) -> str:
+    if not key:
+        return ""
+    return "…" + key[-4:] if len(key) >= 12 else "已配置"
+
+
+def _sm_public_settings() -> dict:
+    settings = _sm_settings()
+    configured = bool(settings["api_key"] and settings["base_url"] and settings["model"])
+    env_key = bool(os.getenv("STATIONMASTER_API_KEY") or os.getenv("DEEPSEEK_API_KEY"))
+    source = "env" if env_key else ("file" if _sm_file_config().get("api_key") else "")
+    local_model = bool(os.getenv("STATIONMASTER_OLLAMA_MODEL"))
+    return {
+        "configured": configured,
+        "cloud_model": configured,
+        "local_model": local_model,
+        "mode": "cloud" if configured else ("ollama" if local_model else "rules"),
+        "model": settings["model"],
+        "base_url": settings["base_url"],
+        "key_hint": _sm_mask_key(settings["api_key"]),
+        "source": source,
+    }
+
+
+def _sm_validate_base(base: str) -> None:
+    url = urlsplit((base or "").strip())
+    if not url.hostname or url.username or url.password or url.query or url.fragment:
+        raise HTTPException(400, "Base URL 无效（不要包含用户名、查询参数或片段）")
+    if url.scheme != "https" and not (url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost")):
+        raise HTTPException(400, "Base URL 必须使用 https://")
+
+
+def _sm_http(base: str, method: str, path: str, headers: dict, payload=None, timeout: int = 45):
+    url = urlsplit(base)
+    if url.scheme == "https":
+        conn = http.client.HTTPSConnection(url.hostname, url.port or 443, timeout=timeout)
+    elif url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost"):
+        conn = http.client.HTTPConnection(url.hostname, url.port or 80, timeout=timeout)
+    else:
+        raise ValueError("Base URL 必须是 https:// 地址")
+    target = url.path.rstrip("/") + path
+    try:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        conn.request(method, target, body, headers)
+        reply = conn.getresponse()
+        return reply.status, reply.read(262144)
+    finally:
+        conn.close()
+
+
+def _sm_probe_cloud(base: str, model: str, key: str) -> str | None:
+    """Return a human-readable problem, or None when key/model/base work."""
+    _sm_validate_base(base)
+    payload = {"model": model, "messages": [{"role": "user", "content": "只回复 ok"}],
+               "max_tokens": 8, "temperature": 0, "stream": False}
+    try:
+        status, raw = _sm_http(base, "POST", "/chat/completions",
+                               {"Content-Type": "application/json", "Authorization": "Bearer " + key},
+                               payload, timeout=25)
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        return f"连接失败：{type(exc).__name__}。请检查网络与 Base URL。"
+    if status == 200:
+        try:
+            body = json.loads(raw)
+            choices = body.get("choices")
+            if not isinstance(choices, list) or not choices:
+                return "模型响应格式异常，请确认 Base URL 是 OpenAI 兼容服务"
+            return None
+        except ValueError:
+            return "模型响应格式异常，请确认 Base URL 是 OpenAI 兼容服务"
+    if status == 401:
+        return "API Key 无效（401），请检查密钥"
+    if status == 402:
+        return "DeepSeek 账户余额不足（402），请到平台充值或更换 API Key"
+    if status == 403:
+        return "该 API Key 无权访问此模型（403），请检查账户权限"
+    if status == 404:
+        return "Base URL 或模型名不存在（404）"
+    if status == 429:
+        return "请求被限流（429），请稍后再试"
+    return f"模型服务返回 {status}，请检查 Base URL、模型名与密钥"
+
+
+def _sm_call_cloud(settings: dict, messages: list) -> str:
+    base, model, key = settings["base_url"], settings["model"], settings["api_key"]
+    _sm_validate_base(base)
+    payload = {"model": model, "messages": messages, "stream": False,
+               "temperature": 0.35, "max_tokens": 1200, "top_p": 0.9}
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + key}
+    last = "语言模型未就绪"
+    for attempt in (1, 2):
+        try:
+            status, raw = _sm_http(base, "POST", "/chat/completions", headers, payload, timeout=60)
+            if status == 200:
+                body = json.loads(raw)
+                choice = (body.get("choices") or [{}])[0]
+                text = (choice.get("message") or {}).get("content")
+                if isinstance(text, str) and text.strip():
+                    return text.strip()
+                finish = choice.get("finish_reason")
+                last = ("模型输出为空（可能被 max_tokens 截断），请重试"
+                        if finish == "length" else "模型返回为空")
+            elif status == 401:
+                raise HTTPException(401, "DeepSeek API Key 无效，请在站长设置中更新")
+            elif status == 402:
+                raise HTTPException(402, "DeepSeek 账户余额不足（402），请到平台充值或更换 API Key")
+            elif status == 403:
+                raise HTTPException(403, "该 API Key 无权访问此模型（403），请检查账户权限")
+            elif status == 429:
+                last = "请求过于频繁（429），请稍后重试"
+            elif status >= 500:
+                last = f"模型服务暂时不可用（{status}），请稍后重试"
+            else:
+                detail = ""
+                try:
+                    detail = str(json.loads(raw).get("error", {}).get("message", ""))[:160]
+                except (ValueError, AttributeError):
+                    pass
+                raise HTTPException(502, f"模型服务返回 {status}{('：' + detail) if detail else ''}")
+        except (OSError, http.client.HTTPException) as exc:
+            last = f"网络错误：{type(exc).__name__}"
+        except ValueError as exc:
+            raise HTTPException(502, f"模型响应解析失败：{exc}") from exc
+        if attempt == 1:
+            time.sleep(0.8)
+    raise HTTPException(503, last)
+
+
+def _sm_call_ollama(model: str, messages: list) -> str:
+    conn = http.client.HTTPConnection("127.0.0.1", 11434, timeout=30)
+    try:
+        conn.request("POST", "/api/chat",
+                     json.dumps({"model": model, "stream": False, "messages": messages,
+                                 "options": {"num_predict": 500}}),
+                     {"Content-Type": "application/json"})
+        reply = conn.getresponse()
+        body = json.loads(reply.read(262144))
+        if reply.status != 200:
+            raise HTTPException(503, "本机模型未就绪")
+        text = (body.get("message") or {}).get("content") or ""
+        if not isinstance(text, str) or not text.strip():
+            raise HTTPException(503, "本机模型返回为空")
+        return text.strip()
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise HTTPException(503, "本机模型未就绪") from exc
+    finally:
+        conn.close()
+
+
 @app.middleware("http")
 async def _no_static_cache(request, call_next):
     """Serve the demo's static files with no-store.
@@ -363,8 +569,7 @@ def meta() -> dict:
     return {
         "version": pyadm1.__version__,
         "model": "ADM1da · 41 状态",
-        "stationmaster": {"feed_pulses": True, "recovery_plans": True, "local_model": bool(os.getenv("STATIONMASTER_OLLAMA_MODEL")),
-                          "cloud_model": all(os.getenv("STATIONMASTER_"+k) for k in ("BASE_URL","MODEL","API_KEY"))},
+        "stationmaster": {"feed_pulses": True, "recovery_plans": True, **_sm_public_settings()},
         "substrates": substrate_ids(),
         "substrate_labels": substrate_labels(),
         "julia_installed": importlib.util.find_spec("juliacall") is not None,
@@ -529,7 +734,14 @@ def trace_steps(req: TraceRequest) -> dict:
 
 class StationQuestion(BaseModel):
     question: str = Field(min_length=1, max_length=600)
-    context: str = Field(max_length=6000)
+    context: str = Field(default="", max_length=12000)
+    history: list[dict] = Field(default_factory=list, max_length=6)
+
+
+class StationSettings(BaseModel):
+    api_key: str = Field(default="", max_length=200)
+    base_url: str = Field(default="", max_length=300)
+    model: str = Field(default="", max_length=80)
 
 
 class TrialRequest(BaseModel):
@@ -577,47 +789,88 @@ def station_trial(req: TrialRequest):
     return _serial(_trial,req)
 
 
+@app.get("/api/stationmaster/settings")
+def stationmaster_settings() -> dict:
+    """Public view of the one-time language-model configuration (never the key)."""
+    return _sm_public_settings()
+
+
+@app.post("/api/stationmaster/settings")
+def stationmaster_settings_save(req: StationSettings) -> dict:
+    """Validate and persist the DeepSeek key once, in the local git-ignored file."""
+    current = _sm_settings()
+    key = (req.api_key or "").strip() or current["api_key"]
+    if not key:
+        raise HTTPException(400, "请输入 DeepSeek API Key")
+    base = (req.base_url or current["base_url"] or SM_DEFAULT_BASE).strip()
+    model = (req.model or current["model"] or SM_DEFAULT_MODEL).strip()
+    _sm_validate_base(base)
+    problem = _sm_probe_cloud(base, model, key)
+    if problem:
+        raise HTTPException(400, problem)
+    payload = {
+        "base_url": base,
+        "model": model,
+        "api_key": key,
+        "saved_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+    }
+    try:
+        SM_CONFIG_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(SM_CONFIG_PATH, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        raise HTTPException(500, f"无法写入本机配置：{exc}") from exc
+    _LOG.info("stationmaster settings saved to local file")
+    return _sm_public_settings()
+
+
+@app.delete("/api/stationmaster/settings")
+def stationmaster_settings_clear() -> dict:
+    """Forget the saved key (environment variables, if present, still win)."""
+    try:
+        SM_CONFIG_PATH.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise HTTPException(500, f"无法删除本机配置：{exc}") from exc
+    return _sm_public_settings()
+
+
 @app.post("/api/stationmaster")
 def stationmaster(req: StationQuestion) -> dict:
-    model = os.getenv("STATIONMASTER_OLLAMA_MODEL")
-    base,cloud_model,key=(os.getenv("STATIONMASTER_"+k) for k in ("BASE_URL","MODEL","API_KEY"))
-    cloud=bool(base and cloud_model and key)
-    if not cloud and not model:
-        raise HTTPException(503, "未配置站长语言模型")
+    settings = _sm_settings()
+    cloud = bool(settings["api_key"] and settings["base_url"] and settings["model"])
+    ollama_model = os.getenv("STATIONMASTER_OLLAMA_MODEL")
+    if not cloud and not ollama_model:
+        raise HTTPException(
+            503,
+            "站长尚未连接语言模型：打开站长面板的「连接 DeepSeek」，粘贴一次 API Key 即可（只保存在本机）。",
+        )
+    context = (req.context or "").strip()[:12000]
+    history_lines = []
+    for turn in (req.history or [])[-4:]:
+        if not isinstance(turn, dict):
+            continue
+        question = str(turn.get("q", ""))[:300]
+        answer = str(turn.get("a", ""))[:600]
+        if question or answer:
+            history_lines.append(f"问：{question}\n答：{answer}")
+    user = (
+        "【现场资料 · 模型仿真】\n" + (context or "（无）") +
+        "\n\n【最近对话】\n" + ("\n".join(history_lines) if history_lines else "（无）") +
+        "\n\n【本次问题】\n" + req.question.strip()
+    )
     messages = [
-        {"role": "system", "content": "你是厌氧消化试验站站长。用中文简明回答。所有实验数据都是模型仿真，"
-         "仅引用所给记录。保留规则预警结论，区分趋势与因果、草稿与结果、推测与事实。"
-         "补救措施只解释资料中 ADM1 已比较的分支、料量和时间窗口，不自拟剂量或保证恢复。"
-         "未找到达标方案时明确说出。没有证据就说明未知，不声称已操作设备。"},
-        {"role": "user", "content": "选中时刻的实验资料和会话：\n" + req.context + "\n问题：" + req.question},
+        {"role": "system", "content": SM_SYSTEM_PROMPT},
+        {"role": "user", "content": user},
     ]
-    headers={"Content-Type":"application/json"}
     if cloud:
-        url=urlsplit(base)
-        if url.scheme!="https" or not url.hostname or url.username or url.password or url.query or url.fragment:
-            raise HTTPException(503,"站长服务地址配置无效")
-        conn=http.client.HTTPSConnection(url.hostname,url.port or 443,timeout=45)
-        path=url.path.rstrip("/")+"/chat/completions"
-        headers["Authorization"]="Bearer "+key
-        payload={"model":cloud_model,"messages":messages,"stream":False}
-    else:
-        conn=http.client.HTTPConnection("127.0.0.1",11434,timeout=30)
-        path="/api/chat"
-        payload={"model":model,"stream":False,"messages":messages,"options":{"num_predict":400}}
-    try:
-        conn.request("POST",path,json.dumps(payload),headers)
-        reply = conn.getresponse()
-        if reply.status != 200:
-            raise ValueError("model unavailable")
-        body=json.loads(reply.read(262144))
-        answer=(body["choices"][0] if cloud else body)["message"]["content"]
-        if not isinstance(answer, str) or not answer.strip():
-            raise ValueError("empty answer")
-        return {"answer": answer}
-    except (OSError, http.client.HTTPException, ValueError, IndexError, KeyError, TypeError) as exc:
-        raise HTTPException(503, "语言模型未就绪") from exc
-    finally:
-        conn.close()
+        answer = _sm_call_cloud(settings, messages)
+        return {"answer": answer, "model": settings["model"], "source": "cloud"}
+    answer = _sm_call_ollama(ollama_model, messages)
+    return {"answer": answer, "model": ollama_model, "source": "ollama"}
 
 
 @app.get("/trace")
