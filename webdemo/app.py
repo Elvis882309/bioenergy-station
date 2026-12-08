@@ -35,11 +35,18 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+if getattr(sys, "frozen", False):
+    # PyInstaller one-folder build: all bundled data lives under sys._MEIPASS.
+    REPO_ROOT = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
+else:
+    REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-WEB_DIR = Path(__file__).resolve().parent
+if getattr(sys, "frozen", False):
+    WEB_DIR = REPO_ROOT / "webdemo"
+else:
+    WEB_DIR = Path(__file__).resolve().parent
 if str(WEB_DIR) not in sys.path:
     sys.path.insert(0, str(WEB_DIR))
 
@@ -67,7 +74,25 @@ _LOG = logging.getLogger("pyadm1.webdemo")
 # tools/set-deepseek-key.ps1 writes that file, so the key survives restarts and
 # never travels to the browser or into the repository.
 # ---------------------------------------------------------------------------
-SM_CONFIG_PATH = REPO_ROOT / ".stationmaster.local.json"
+def _sm_config_path() -> Path:
+    """Where the one-time DeepSeek key lives.
+
+    Source checkout: repository root. Installed desktop build: the per-user
+    data directory (%LOCALAPPDATA%\\BioenergyStation), so it survives upgrades
+    and needs no admin rights.
+    """
+    if getattr(sys, "frozen", False):
+        base = Path(os.getenv("LOCALAPPDATA") or os.getenv("APPDATA") or Path.home()) / "BioenergyStation"
+    else:
+        base = REPO_ROOT
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return base / ".stationmaster.local.json"
+
+
+SM_CONFIG_PATH = _sm_config_path()
 SM_DEFAULT_BASE = "https://api.deepseek.com"
 SM_DEFAULT_MODEL = "deepseek-flash"
 

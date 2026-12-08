@@ -35,7 +35,16 @@ python webdemo/app.py --port 8848
 
 ### 站长问答的 DeepSeek 一次性设置
 
-站长浮窗默认可用规则问答；连接 DeepSeek 后，回答会结合当前草稿、预检结果、游标读数、规则预警、事件与补救推演，并在资料不足时明确说明。首次使用：站长浮窗 →「未连接 DeepSeek · 一次性连接」→ 粘贴 API Key →「保存并测试」。密钥只保存在本机仓库根目录的 `.stationmaster.local.json`（已加入 `.gitignore`），不会进入网页、日志或仓库；之后启动实时后端自动生效，无需再次输入。也可以启动前运行 `powershell -ExecutionPolicy Bypass -File tools/set-deepseek-key.ps1` 预置一次；环境变量 `STATIONMASTER_API_KEY` / `DEEPSEEK_API_KEY` 优先级更高。若返回 401/402，请在 DeepSeek 平台检查密钥或余额，站长会自动退回规则问答。
+站长浮窗默认可用规则问答；连接 DeepSeek 后，回答会结合当前草稿、预检结果、游标读数、规则预警、事件与补救推演，并在资料不足时明确说明。首次使用：站长浮窗 →「未连接 DeepSeek · 一次性连接」→ 粘贴 API Key →「保存并测试」。密钥只保存在本机配置目录（源码运行时为仓库根目录的 `.stationmaster.local.json`，安装版为 `%LOCALAPPDATA%\BioenergyStation\.stationmaster.local.json`），不会进入网页、日志或仓库；之后启动自动生效，无需再次输入。也可以启动前运行 `powershell -ExecutionPolicy Bypass -File tools/set-deepseek-key.ps1` 预置一次；环境变量 `STATIONMASTER_API_KEY` / `DEEPSEEK_API_KEY` 优先级更高。若返回 401/402，请在 DeepSeek 平台检查密钥或余额，站长会自动退回规则问答。
+
+## 离线桌面版（Windows）
+
+`packaging/` 可以把站长版打包成 Windows 桌面程序：PyInstaller 单文件夹程序 + 7zSD 自解压安装包。安装后双击桌面图标即可打开，本机启动服务并用默认浏览器打开页面；不需要安装 Python、不需要命令行。模型仿真、进料预检、酸化预警、补救推演和规则问答完全离线可用，只有 DeepSeek 问答需要联网。
+
+- 安装位置：`%LOCALAPPDATA%\Programs\BioenergyStation`；数据、日志与 DeepSeek 配置：`%LOCALAPPDATA%\BioenergyStation`
+- 构建：`powershell -ExecutionPolicy Bypass -File packaging/build_windows.ps1`（依赖 PyInstaller 与 7-Zip 的 7zr/7zSD；输出到 `农客松\发布\离线版-站长版\`）
+- 产物：`生物能源试验站-站长版-Setup.exe`（安装包）、`生物能源试验站-站长版-便携版.zip`（解压即用）、`SHA256SUMS.txt`
+- 离线版不包含 Julia 求解通道；参数标定/状态估计的可选依赖也未打包，点击时会提示不可用。站长、单罐、预检、预警、补救和方案对比不受影响。
 
 ## 复核公开演示的结果
 
