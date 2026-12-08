@@ -814,6 +814,200 @@ def station_trial(req: TrialRequest):
     return _serial(_trial,req)
 
 
+# ---------------------------------------------------------------------------
+# Predictive warning + pre-emptive correction
+#
+# From the current digester state, integrate forward and look for the first
+# low-pH / acid-rise warning *before* it happens. If a warning is predicted,
+# test reduced feed rates (and their latest safe start time) and return the
+# least aggressive plan that keeps the model out of warning for the horizon.
+# ---------------------------------------------------------------------------
+
+class ForecastRequest(BaseModel):
+    run_id: str = Field(max_length=32)
+    index: int = Field(ge=0)
+    horizon_days: float = Field(default=7.0, ge=1.0, le=14.0)
+    feed_factor: float = Field(default=1.0, ge=0.5, le=1.2)
+    temp_delta_c: float = Field(default=0.0, ge=-3.0, le=3.0)
+    perturb_days: float = Field(default=1.0, ge=0.0, le=3.0)
+
+
+_FC_STEP = 0.5
+_FC_WARN_PH = 6.5
+_FC_FACTORS = (0.9, 0.8, 0.7, 0.6, 0.5)
+_FC_DELAYS = (0.0, 0.5, 1.0, 1.5, 2.0)
+
+
+def _fc_metrics(adm, y) -> dict:
+    h = adm._calc_ph(*(float(y[i]) for i in (10, 36, 35, 34, 33, 32, 31, 29, 30)), adm._inhib_params["K_w"])
+    ph = float(-np.log10(h))
+    acids = float(sum(y[3:7]))
+    if not (np.isfinite(ph) and np.isfinite(acids)):
+        raise ValueError("预测指标无效")
+    return {"ph": ph, "acids": acids}
+
+
+def _fc_detect(points) -> dict | None:
+    """Earliest risk/watch sample using the same thresholds as acid-watch.js."""
+    for day, m in points:
+        if m["ph"] < _FC_WARN_PH:
+            return {"kind": "risk", "day": round(day, 2), "ph": round(m["ph"], 3),
+                    "acids": round(m["acids"], 3), "dp": None, "da": None}
+        ref = None
+        for d0, m0 in points:
+            if d0 <= day - 1.0 + 1e-9:
+                ref = (d0, m0)
+        if ref and (day - ref[0]) <= 1.5 + 1e-9:
+            dp = m["ph"] - ref[1]["ph"]
+            da = m["acids"] - ref[1]["acids"]
+            if dp <= -0.15 and da >= 0.05:
+                return {"kind": "watch", "day": round(day, 2), "ph": round(m["ph"], 3),
+                        "acids": round(m["acids"], 3), "dp": round(dp, 3), "da": round(da, 3)}
+    return None
+
+
+def _fc_sim(settings, y0, start, flows, base_temp, horizon, feed_factor, feed_delay,
+            perturb_factor, perturb_days, temp_delta_c):
+    plant, _, _ = build_plant(settings)
+    adm = plant.components["main_digester"].adm1
+    adm.T_ad = float(base_temp)
+    y = np.asarray(y0, dtype=float).copy()
+    t = float(start)
+    points = [(0.0, _fc_metrics(adm, y))]
+    while t < start + horizon - 1e-9:
+        dt = min(_FC_STEP, start + horizon - t)
+        elapsed = t - start
+        perturb = perturb_factor if elapsed < perturb_days - 1e-9 else 1.0
+        adm.T_ad = float(base_temp) + (temp_delta_c if elapsed < perturb_days - 1e-9 else 0.0)
+        action = feed_factor if elapsed >= feed_delay - 1e-9 else 1.0
+        adm.create_influent([q * perturb * action for q in flows], 0)
+        _, ys, _ = steptrace._step_scipy(adm, y, t, t + dt, 1e-6, 1e-8, 0.1)
+        y = np.asarray(ys[-1], dtype=float)
+        t += dt
+        points.append((t - start, _fc_metrics(adm, y)))
+    return points
+
+
+def _fc_summary(points) -> dict:
+    best = min(points, key=lambda p: p[1]["ph"])
+    return {
+        "min_ph": round(best[1]["ph"], 3),
+        "min_ph_day": round(best[0], 2),
+        "series": [{"d": round(d, 2), "ph": round(m["ph"], 3), "acids": round(m["acids"], 3)}
+                   for d, m in points],
+    }
+
+
+def _forecast(req: ForecastRequest):
+    if req.run_id not in _branch_records:
+        raise HTTPException(410, "记录已过期，请重新运行本方案")
+    settings, states, times = _branch_records[req.run_id]
+    if req.index >= len(times):
+        raise HTTPException(422, "游标超出记录范围")
+    start = float(times[req.index])
+    y0 = states[req.index]
+    plant, _, flows = build_plant(settings)
+    adm = plant.components["main_digester"].adm1
+    base_temp = float(adm.T_ad)
+    if settings.temp_step_day is not None and start > round(settings.temp_step_day / settings.dt) * settings.dt:
+        base_temp += settings.temp_step_delta_c
+    current = _fc_metrics(adm, np.asarray(y0, dtype=float))
+
+    def simulate(feed_factor, feed_delay=0.0):
+        return _fc_sim(settings, y0, start, flows, base_temp, req.horizon_days,
+                       feed_factor, feed_delay, req.feed_factor,
+                       req.perturb_days, req.temp_delta_c)
+
+    base_points = simulate(1.0, 0.0)
+    base_warning = _fc_detect(base_points)
+    base_summary = _fc_summary(base_points)
+
+    alternatives = []
+    for factor in _FC_FACTORS:
+        points = simulate(factor, 0.0)
+        warning = _fc_detect(points)
+        summary = _fc_summary(points)
+        alternatives.append({
+            "factor": factor,
+            "safe": warning is None,
+            "warning": warning,
+            "min_ph": summary["min_ph"],
+            "min_ph_day": summary["min_ph_day"],
+        })
+
+    remediation = None
+    message = ""
+    if base_warning is None:
+        message = (f"未来 {req.horizon_days:g} 天（模型第 {start:.1f}–{start + req.horizon_days:.1f} 天）"
+                   f"未预测到酸化预警；预计最低 pH {base_summary['min_ph']:.3f}"
+                   f"（从现在起第 {base_summary['min_ph_day']:g} 天）。")
+    else:
+        warn_abs = start + base_warning["day"]
+        safe = [a for a in alternatives if a["safe"]]
+        if not safe:
+            message = ("预测到酸化预警，但即使立即把进料降到 50% 仍未能完全避开；"
+                       "建议立即减量/停料并核对现场数据。")
+        else:
+            chosen = max(safe, key=lambda a: a["factor"])
+            delays = []
+            for delay in _FC_DELAYS:
+                points = simulate(chosen["factor"], delay)
+                warning = _fc_detect(points)
+                summary = _fc_summary(points)
+                delays.append({
+                    "delay": delay,
+                    "safe": warning is None,
+                    "warning": warning,
+                    "min_ph": summary["min_ph"],
+                })
+            safe_delays = [d for d in delays if d["safe"]]
+            latest = max(safe_delays, key=lambda d: d["delay"]) if safe_delays else None
+            chosen_points = simulate(chosen["factor"], latest["delay"] if latest else 0.0)
+            chosen_summary = _fc_summary(chosen_points)
+            deferred = float(sum(flows)) * (1.0 - chosen["factor"]) * max(
+                0.0, req.horizon_days - (latest["delay"] if latest else 0.0))
+            remediation = {
+                "feed_factor": chosen["factor"],
+                "feed": [{"substrate_id": f.substrate_id, "q": round(f.q * chosen["factor"], 2)}
+                         for f in settings.feed],
+                "latest_start_days": (latest["delay"] if latest else None),
+                "latest_start_day": (round(start + latest["delay"], 2) if latest else None),
+                "deferred_m3": round(deferred, 2),
+                "safe": True,
+                "series": chosen_summary["series"],
+                "min_ph": chosen_summary["min_ph"],
+            }
+            message = (
+                f"当前第 {start:.1f} 天，pH {current['ph']:.3f}；预计约 {base_warning['day']:g} 天后"
+                f"（模型第 {warn_abs:.1f} 天）出现{'低 pH 预警' if base_warning['kind'] == 'risk' else '酸化趋势提醒'}，"
+                f"窗口最低 pH {base_summary['min_ph']:.3f}。建议现在把进料降到约 {chosen['factor'] * 100:.0f}%；"
+                + (f"最晚可在模型第 {start + latest['delay']:.1f} 天（约 {latest['delay']:g} 天后）启动，"
+                   if latest else "需立即启动，")
+                + f"预计本窗口少处理约 {deferred:.1f} m³，可避开该预警。"
+            )
+
+    return {
+        "ok": True,
+        "now": {"day": round(start, 2), "ph": round(current["ph"], 3), "acids": round(current["acids"], 3)},
+        "horizon_days": req.horizon_days,
+        "perturbation": {
+            "feed_factor": req.feed_factor,
+            "temp_delta_c": req.temp_delta_c,
+            "days": req.perturb_days,
+        },
+        "forecast": {"warning": base_warning, **base_summary},
+        "remediation": remediation,
+        "alternatives": alternatives,
+        "message": message,
+    }
+
+
+@app.post("/api/stationmaster/forecast")
+def station_forecast(req: ForecastRequest):
+    return _serial(_forecast, req)
+
+
+
 @app.get("/api/stationmaster/settings")
 def stationmaster_settings() -> dict:
     """Public view of the one-time language-model configuration (never the key)."""

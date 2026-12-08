@@ -28,6 +28,7 @@
 <section class="readings" data-ui-empty="true"><small id="record">本轮读数 · 等待首次运行</small><p class="uiEmpty">完成或载入方案后显示读数。</p><div class="meter"><b id="gas">—</b> m³/d</div><p>当前产气速率</p><div class="pair"><div>甲烷占比<strong id="methane">—</strong></div><div>液相 pH<strong id="ph">—</strong></div></div><p id="delta"></p></section>
 <p id="status" role="status"></p></aside></div>
 <button id="masterNotice" aria-expanded="false" aria-controls="masterDesk" aria-haspopup="dialog">试验站站长</button>
+<div id="forecastBanner" role="alert" hidden><div><b id="forecastBannerTitle">提前预警</b><span id="forecastBannerText"></span></div><button id="forecastBannerClose" aria-label="关闭提前预警">×</button></div>
 <section id="masterDesk" role="dialog" aria-labelledby="masterTitle" hidden>
 <div class="masterBar"><h2 id="masterTitle">试验站站长</h2><button id="masterClose" aria-label="收起站长浮窗" title="收起">−</button></div>
 <div class="masterBody"><small>运行值班 · 模型仿真</small><br>
@@ -36,6 +37,13 @@
 <button id="masterJump" hidden>定位最近预警</button>
 <details><summary>判读口径与扰动记录</summary><p>本场景以 pH &lt; 6.5 为低 pH 提醒；约一日前的记录至当前，若 pH 下降至少 0.15 且四酸合计上升至少 0.05 kg COD/m³，则提醒关注趋势。参考间隔超过 1.5 天不作趋势判断。四酸合计不等于 VFA/TAC。阈值为演示设定，不作现场诊断。</p><p id="masterEvents">暂无事件。</p></details></div>
 <div class="masterBody"><button id="masterTrial" disabled>核对当前时刻的补救方案</button><div id="trialResult" role="status"></div></div>
+<div class="masterBody"><small>提前预警 · 从当前罐内状态向后推演</small>
+<div class="forecastRow">
+<select id="forecastHorizon" aria-label="预测窗口"><option value="3">72 小时</option><option value="7" selected>7 天</option><option value="14">14 天</option></select>
+<select id="forecastPerturb" aria-label="模拟扰动"><option value="1.0">当前配方</option><option value="1.02">+2% 进料</option><option value="1.03">+3% 进料</option><option value="1.05">+5% 进料</option></select>
+<button id="masterForecast" disabled>预测风险并给出提前补救</button>
+</div>
+<div id="forecastResult" role="status"></div></div>
 <div class="masterBody"><small id="masterMode">本机规则问答</small>
 <details id="masterSetup" class="masterSetup"><summary><span id="smConn" data-state="off">未连接 DeepSeek</span> · 一次性连接</summary>
 <p class="note">密钥只保存在本机后端 <code>.stationmaster.local.json</code>（已加入 .gitignore），不会写进网页或仓库；保存一次后每次启动自动使用。仅在提问时把问题、仿真摘要和最近对话发送给 DeepSeek。</p>

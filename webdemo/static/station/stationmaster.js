@@ -123,6 +123,7 @@
     if(recoveryRun!==run){recoveryRun=run;reports=new Map();manual=null;}
     const index=manual?.frame===frame?frame:alertIndex;
     $("masterTrial").disabled=!run.trace.branch_id;
+    $("masterForecast").disabled=!run.trace.branch_id;
     if(index!==undefined)trialAt(index);else set("trialResult","当前游标之前没有酸化预警。");
   }
   window.addEventListener("station-frame",refresh);
@@ -149,6 +150,71 @@
     if(!current)return;stop();manual={frame};reports.delete(frame);refresh();
   };
   $("masterJump").onclick=()=>{stop();const i=watch.episodes[point().count-1];if(i!==undefined)setFrame(i);};
+
+  /* ---------- predictive warning and pre-emptive correction ---------- */
+  function hideBanner(){
+    const banner=$("forecastBanner");
+    if(banner)banner.hidden=true;
+  }
+  $("forecastBannerClose").onclick=hideBanner;
+  function renderForecast(data){
+    const f=data.forecast||{}, rem=data.remediation;
+    const lines=[];
+    lines.push("【现在】第 "+fmt(data.now.day,2)+" 天：pH "+fmt(data.now.ph,3)+"；四酸合计 "+fmt(data.now.acids,3)+" kg COD/m³。");
+    if(f.warning){
+      const kind=f.warning.kind==="risk"?"低 pH 预警":"酸化趋势提醒";
+      const absDay=data.now.day+f.warning.day;
+      lines.push("【预测】约 "+fmt(f.warning.day,1)+" 天后（模型第 "+fmt(absDay,1)+" 天）出现"+kind+"（pH "+fmt(f.warning.ph,3)+"，四酸 "+fmt(f.warning.acids,3)+"）。窗口最低 pH "+fmt(f.min_ph,3)+"（从现在起第 "+fmt(f.min_ph_day,1)+" 天）。");
+    }else{
+      lines.push("【预测】未来 "+data.horizon_days+" 天（模型第 "+fmt(data.now.day,1)+"–"+fmt(data.now.day+data.horizon_days,1)+" 天）未预测到酸化预警；窗口最低 pH "+fmt(f.min_ph,3)+"（从现在起第 "+fmt(f.min_ph_day,1)+" 天）。");
+    }
+    if(rem){
+      lines.push("【提前补救】现在把进料降到约 "+Math.round(rem.feed_factor*100)+"%；"+
+        (rem.latest_start_day===null?"需立即启动。":"最晚第 "+fmt(rem.latest_start_day,2)+" 天启动。")+
+        "预计本窗口少处理约 "+fmt(rem.deferred_m3,1)+" m³，可避开该预警。");
+      lines.push("建议配方："+rem.feed.map(x=>feedName(x.substrate_id)+" "+fmt(x.q,1)).join("、")+" m³/d。");
+      const banner=$("forecastBanner");
+      if(banner){
+        $("forecastBannerTitle").textContent="提前预警";
+        $("forecastBannerText").textContent="模型预测约 "+fmt(f.warning.day,1)+" 天后（模型第 "+fmt(data.now.day+f.warning.day,1)+" 天）可能出现"+
+          (f.warning.kind==="risk"?"低 pH 预警":"酸化趋势提醒")+"；建议现在把进料降到约 "+
+          Math.round(rem.feed_factor*100)+"%，"+(rem.latest_start_day===null?"立即启动":"最晚第 "+fmt(rem.latest_start_day,1)+" 天启动")+
+          "，可在跌破阈值前完成补救。";
+        banner.dataset.level=f.warning.kind==="risk"?"risk":"warn";
+        banner.hidden=false;
+      }
+    }else if(f.warning){
+      lines.push("【提前补救】即使立即把进料降到 50% 仍未能完全避开预警；建议立即减量或停料，并核实实测 pH、挥发酸／碱度与进料台账。");
+      const banner=$("forecastBanner");
+      if(banner){
+        $("forecastBannerTitle").textContent="提前预警";
+        $("forecastBannerText").textContent="模型预测到酸化风险，但 50% 减量仍不足；建议立即减量或停料，并核实现场数据。";
+        banner.dataset.level="risk";
+        banner.hidden=false;
+      }
+    }else{
+      hideBanner();
+    }
+    const pert=data.perturbation&&data.perturbation.feed_factor!==1?
+      "前 "+data.perturbation.days+" 天进料 ×"+data.perturbation.feed_factor:"无额外扰动";
+    lines.push("【口径】从选中时刻的罐内状态出发，固定温度与配方，按 "+pert+" 向后推演；建议为模拟建议，需现场核实。");
+    set("forecastResult",lines.join("\n"));
+    $("forecastResult").dataset.level=f.warning?"warn":"";
+  }
+  $("masterForecast").onclick=async()=>{
+    if(!current||!current.trace.branch_id){set("forecastResult","缺少实时模型状态，请先运行本方案。");return;}
+    const horizon=Number($("forecastHorizon").value)||7;
+    const factor=Number($("forecastPerturb").value)||1;
+    const button=$("masterForecast");button.disabled=true;
+    set("forecastResult","正在从第 "+fmt(point().day,2)+" 天的罐内状态向后推演 "+horizon+" 天…");
+    try{
+      const res=await fetch("/api/stationmaster/forecast",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({run_id:current.trace.branch_id,index:frame,horizon_days:horizon,feed_factor:factor,perturb_days:factor===1?0:1})});
+      const data=await res.json();if(!res.ok)throw Error(typeof data.detail==="string"?data.detail:"预测失败");
+      renderForecast(data);
+    }catch(e){set("forecastResult","提前预警推演未完成："+e.message);hideBanner();}
+    finally{button.disabled=false;}
+  };
   function feedText(feed){return feed.map(f=>feedName(f.substrate_id)+" "+fmt(f.q,1)).join("、")+" m³/d";}
   const moduleName=()=>({station:"试验站沙盘",trace:"三通道分步",engine:"环形求解引擎",system:"工艺网络",calibration:"参数标定",estimation:"状态估计",dashboard:"原仪表盘"})[document.body.dataset.module]||"试验站沙盘";
 
@@ -175,6 +241,8 @@
     else lines.push("【基线对照】本轮为首次运行，已存为基线。");
     const trial=$("trialResult").textContent.trim();
     if(trial)lines.push("【补救推演】"+trial.slice(0,1200));
+    const forecast=$("forecastResult").textContent.trim();
+    if(forecast)lines.push("【提前预警】"+forecast.slice(0,900));
     lines.push("【资料口径】四酸合计=戊酸+丁酸+丙酸+乙酸（kg COD/m³），不等于 VFA/TAC；低 pH 阈值 6.5；趋势参考约一日前。");
     return lines.join("\n").slice(0,6000);
   }
@@ -188,6 +256,10 @@
     if(/记录|来源|预计算|公开版|实时/.test(q))return "本页是本机实时后端，数据来自 ADM1 模型现场求解，不是公开版的预计算记录；两者共用同一套模型。";
     if(/模型|算法|ADM1|怎么算|求解/.test(q))return "模型是 PyADM1ODE 的 ADM1da（41 个状态量），默认用 scipy BDF 积分；页面数值都是模型仿真，不是实测。";
     if(has && /补救|措施|对策|怎么调|建议|减料|恢复/.test(q))return evidence(point())+" "+$("trialResult").textContent;
+    if(/提前|预测|会不会|预警|风险预警|未来/.test(q) && has){
+      const fc=$("forecastResult").textContent.trim();
+      return fc?fc:"可在站长浮窗里点「预测风险并给出提前补救」，从当前罐内状态向后推演并给出减量建议。";
+    }
     if(/草稿|配方|温度|进料率/.test(q) && !/怎么调|建议|风险/.test(q))
       return context().split("\n").slice(1,3).join("\n");
     if(/拟真|扰动|种子/.test(q))return "拟真模式在少数控制周期按相同比例改变三种原料进料率，随后恢复。种子相同且其他条件相同可复算。"+(current?$("masterEvents").textContent:"尚无运行记录。");
